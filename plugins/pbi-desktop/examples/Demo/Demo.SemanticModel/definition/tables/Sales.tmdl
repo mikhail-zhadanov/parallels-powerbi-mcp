@@ -1,0 +1,36 @@
+table Sales
+
+	measure 'Total Amount' = SUM(Sales[Amount])
+		formatString: #,0
+
+	column Region
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Region
+
+	column Product
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Product
+
+	column Amount
+		dataType: int64
+		formatString: 0
+		summarizeBy: sum
+		sourceColumn: Amount
+
+	partition Sales = m
+		mode: import
+		source =
+				let
+				    Source = #table(
+				        type table [Region = text, Product = text, Amount = Int64.Type],
+				        {
+				            {"North", "A", 100},
+				            {"North", "B", 150},
+				            {"South", "A", 200},
+				            {"South", "B", 50}
+				        }
+				    )
+				in
+				    Source

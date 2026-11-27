@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "pbi-desktop": {
+      "command": "/bin/sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/pbi-desktop-proxy", "${user_config.vm_name}"]
+    }
+  }
+}

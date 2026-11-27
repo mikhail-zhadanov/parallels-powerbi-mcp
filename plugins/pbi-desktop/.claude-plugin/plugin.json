@@ -1,0 +1,21 @@
+{
+  "name": "pbi-desktop",
+  "version": "0.1.0",
+  "description": "Drive Power BI Desktop in a Parallels Windows guest from Claude Code: screenshots, refresh, DAX, PBIP reload.",
+  "author": {
+    "name": "Mikhail Zhadanov"
+  },
+  "homepage": "https://github.com/mikhail-zhadanov/parallels-powerbi-mcp",
+  "repository": "https://github.com/mikhail-zhadanov/parallels-powerbi-mcp",
+  "license": "MIT",
+  "keywords": ["power-bi", "parallels", "mcp", "pbip", "dax"],
+  "userConfig": {
+    "vm_name": {
+      "type": "string",
+      "title": "Parallels VM name",
+      "description": "Name of the Windows guest that runs Power BI Desktop. Run `prlctl list -a` on the Mac to list your VMs.",
+      "default": "Windows 11",
+      "required": true
+    }
+  }
+}

@@ -1,0 +1,39 @@
+#!/bin/sh
+# Starts the pbi-desktop-mcp relay (--proxy) in the Parallels guest.
+# Usage: pbi-desktop-proxy [VM name] [extra proxy args, for example --port 47101]
+# stdout is the MCP channel: nothing may be written to it before the exec, so
+# every message goes to stderr and the helper prlctl calls get no stdin.
+
+VM=${1:-Windows 11}
+[ $# -gt 0 ] && shift
+
+err() {
+  printf 'pbi-desktop: %s\n' "$*" >&2
+  exit 1
+}
+
+command -v prlctl >/dev/null 2>&1 ||
+  err "prlctl not found on PATH. It ships with Parallels Desktop Pro or Business (usually /usr/local/bin/prlctl)."
+
+# prlctl exec does not expand %LOCALAPPDATA%, so ask the guest for the full path.
+out=$(prlctl exec "$VM" --current-user cmd /c 'echo %LOCALAPPDATA%\Programs\pbi-desktop-mcp\pbi-desktop-mcp.exe' </dev/null) ||
+  err "cannot run a command in the VM \"$VM\". Check that it is running and that the name matches \`prlctl list -a\` (plugin option vm_name, change it in /config)."
+EXE=$(printf '%s' "$out" | tr -d '\r\n')
+case $EXE in
+  ?:\\*) ;;
+  *) err "unexpected answer from the guest for %LOCALAPPDATA%: $EXE" ;;
+esac
+
+prlctl exec "$VM" --current-user cmd /c dir /b "$EXE" </dev/null >/dev/null 2>&1 ||
+  err "pbi-desktop-mcp is not installed in the guest ($EXE not found). Run /pbi-desktop:install in Claude Code, then /mcp."
+
+# The plugin version, so the guest exe can warn when it is older or newer than the plugin
+# (the exe updates only with /pbi-desktop:install). The script sits in <plugin>/scripts.
+# An exe that does not know the option ignores it.
+PV=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([0-9A-Za-z.+-]*\)".*/\1/p' \
+  "$(dirname "$0")/../.claude-plugin/plugin.json" 2>/dev/null | head -n 1)
+
+if [ -n "$PV" ]; then
+  exec prlctl exec "$VM" --current-user "$EXE" --proxy --plugin-version "$PV" "$@"
+fi
+exec prlctl exec "$VM" --current-user "$EXE" --proxy "$@"

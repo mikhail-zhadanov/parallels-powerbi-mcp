@@ -1,0 +1,62 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Check versions
+        shell: pwsh
+        run: |
+          # The plugin pins users to its version, and the release tag names the exe they download.
+          $csproj = ([xml](Get-Content src/PbiDesktopMcp/PbiDesktopMcp.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $plugin = (Get-Content plugins/pbi-desktop/.claude-plugin/plugin.json -Raw | ConvertFrom-Json).version
+          "csproj $csproj, plugin.json $plugin"
+          if ($csproj -ne $plugin) { throw "Version mismatch: csproj $csproj, plugin.json $plugin" }
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$csproj") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version $csproj"
+          }
+
+      - name: Check formatting
+        run: dotnet format src/PbiDesktopMcp --verify-no-changes
+
+      - name: Publish
+        run: dotnet publish src/PbiDesktopMcp -c Release -o publish
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pbi-desktop-mcp
+          path: publish/pbi-desktop-mcp.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pbi-desktop-mcp
+
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          # Exactly this name: /pbi-desktop:install downloads releases/latest/download/pbi-desktop-mcp.exe.
+          files: pbi-desktop-mcp.exe
+          fail_on_unmatched_files: true
+          generate_release_notes: true

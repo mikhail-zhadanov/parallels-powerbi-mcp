@@ -1,0 +1,8 @@
+.claude/
+bin/
+obj/
+publish/
+.DS_Store
+.vs/
+.idea/
+*.user

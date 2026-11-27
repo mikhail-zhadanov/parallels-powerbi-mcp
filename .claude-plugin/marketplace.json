@@ -1,0 +1,14 @@
+{
+  "name": "parallels-powerbi-mcp",
+  "description": "Claude Code plugin for Power BI Desktop in a Parallels Windows guest.",
+  "owner": {
+    "name": "Mikhail Zhadanov"
+  },
+  "plugins": [
+    {
+      "name": "pbi-desktop",
+      "source": "./plugins/pbi-desktop",
+      "description": "Drive Power BI Desktop in a Parallels Windows guest from Claude Code: screenshots, refresh, DAX, PBIP reload."
+    }
+  ]
+}
