@@ -368,6 +368,45 @@ it looked right, and what catches it next time.
   opened the file. A hung Desktop does not respond, so it is not counted as
   busy.
 
+- **`close_desktop` said "still open ... it still has a window" while Desktop
+  was shutting down.** Seen once under heavy guest load, right after a
+  refresh: "PID 10032 still open after 61 s (answered 'Don't save' ...); not
+  ended, it still has a window". The next call closed it 42 s later without
+  any dialog, so Desktop had been shutting down the whole time. A DIAG build
+  showed what happens after "Don't save":
+  - The main window closes at once, but an untitled, unowned window stays
+    visible.
+  - The engine exits within about 10 s.
+  - Then Desktop waits, using almost no CPU itself, until its
+    `msedgewebview2.exe` and `Microsoft.Mashup.Container` child processes
+    have ended. That phase took up to 33 s in 18 closes after a refresh.
+  The fixed 60 s limit counted the untitled window as "still has a window",
+  and said to use `restart_desktop`. The 100 s case was not seen again. Why it
+  looked right: without load the whole shutdown takes 3 s. Catches it: once a
+  window that took our WM_CLOSE is gone, `Close` treats Desktop as shutting
+  down. It waits while the CPU time of Desktop and its child processes still
+  rises (up to 3 min), and ends it by PID after 20 s with no rise. If the wait
+  ends first, it says "still closing" and to call the tool again. The longest
+  span without a rise seen in a shutdown was 10 s.
+
+- **The close posted WM_CLOSE to the splash screen, which was already gone.**
+  `open_pbip` under heavy guest load: "PID 1872 still open after 64 s; not
+  ended, it still has a window". That Desktop was still starting. While
+  Desktop starts, its splash and its main window take turns as the process's
+  main window. `Close` read the handle once, got the splash, and the splash
+  closed 3 s later. All six WM_CLOSE posts then went to a handle that no
+  longer existed (`PostMessage` returned false), and the real main window
+  never got a close. Catches it: `Close` takes the current main window again
+  when its handle is gone without having taken a WM_CLOSE.
+
+- **A hung Refresh dialog cannot be ended with the tools.** Under 48 busy
+  threads a demo refresh timed out after 300 s. Its Refresh dialog then stayed
+  at "Evaluating..." for over 25 min, also after the load was gone. Cancel
+  (from `close_desktop` and from `input dialogButton`) did nothing.
+  `close_desktop` waits 3 min for the cancel each time and says "still open".
+  `restart_desktop` refuses while a dialog is open. Not fixed: the only way out
+  is to end `PBIDesktop.exe` by hand (see TROUBLESHOOTING.md).
+
 - **`refresh` returned about 70 s after the model's refresh time.**
   Reported: the tool said success "in 126 s" about 70 s after the model's
   refresh time. Watched a live refresh: Desktop's Refresh dialog closed 67 s

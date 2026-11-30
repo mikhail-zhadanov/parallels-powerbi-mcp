@@ -9,7 +9,7 @@ From the shell instead of a Claude Code session:
 
 ```sh
 claude plugin marketplace add mikhail-zhadanov/parallels-powerbi-mcp
-claude plugin install pbi-desktop@parallels-powerbi-mcp --config vm_name="Windows 11"
+claude plugin install pbi-desktop@parallels-powerbi-mcp
 ```
 
 On Claude Code 2.1.275 or later, one line in a session does both steps:

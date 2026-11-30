@@ -839,7 +839,7 @@ public static class Tools
     }
 
     [McpServerTool(Name = "close_desktop", Destructive = true)]
-    [Description("Close Power BI Desktop cleanly: answers the save prompt with \"Don't save\" (never Save: a Desktop save rewrites the PBIP files), answers Auto recovery with \"Yes, I want to view the files later\" + OK (recovered files are kept), closes error dialogs with Cancel, waits up to 60 s for the process to exit, and ends it by PID only when it has no window left. While Desktop is busy (a file still loading, for example right after open_pbip; a refresh still cancelling after Cancel; a timed-out apply_external_changes still reloading) Desktop ignores the close: it waits up to 3 min in total and closes as soon as Desktop is free, and it also waits while Desktop shows its progress window during the shutdown; Cancel is pressed once in the Refresh dialog, not again. Files on disk are kept; changes made only inside Desktop are lost. reopen: true opens the same PBIP again afterwards (the model is empty then: run refresh). The reopen returns once the new window is up, with 'loading: true'; the next call of any tool waits until Desktop has loaded the file (up to 100 s)." + DialogsDoc)]
+    [Description("Close Power BI Desktop cleanly: answers the save prompt with \"Don't save\" (never Save: a Desktop save rewrites the PBIP files), answers Auto recovery with \"Yes, I want to view the files later\" + OK (recovered files are kept), closes error dialogs with Cancel, waits up to 60 s for the process to exit, and ends it by PID only when it has no window left. While Desktop is busy (a file still loading, for example right after open_pbip; a refresh still cancelling after Cancel; a timed-out apply_external_changes still reloading) Desktop ignores the close: it waits up to 3 min in total and closes as soon as Desktop is free, and it also waits while Desktop shows its progress window during the shutdown, and while Desktop and its child processes still use CPU after it took the close (if that wait ends first, the reply says 'still closing': call it again); Cancel is pressed once in the Refresh dialog, not again. Files on disk are kept; changes made only inside Desktop are lost. reopen: true opens the same PBIP again afterwards (the model is empty then: run refresh). The reopen returns once the new window is up, with 'loading: true'; the next call of any tool waits until Desktop has loaded the file (up to 100 s)." + DialogsDoc)]
     public static CallToolResult CloseDesktop(
         [Description("Open the same PBIP again after closing. Default false.")] bool reopen = false,
         [Description(PbipDoc)] string? pbip = null)
@@ -850,7 +850,7 @@ public static class Tools
         var file = inst.File ?? Desktop.CommandLineFile(inst.Pid);
         var how = Close(inst.Pid, killWithWindow: false);
         if (Desktop.Pids().Contains(inst.Pid))
-            return Text($"PID {inst.Pid} {how}. Use restart_desktop if it is stuck.", [], error: true);
+            return Text($"PID {inst.Pid} {how}. {StillOpen(how, "close_desktop")}", [], error: true);
         if (!reopen) return Text($"PID {inst.Pid} {how}.", []);
         return file == null
             ? Text($"PID {inst.Pid} {how}; not reopened: the file is unknown.", [], error: true)
@@ -881,21 +881,31 @@ public static class Tools
         {
             var how = Close(pid, killWithWindow: false);
             if (Desktop.Pids().Contains(pid))
-                return Text($"PID {pid} {how}; {file} not opened. Use restart_desktop if it is stuck.", [], error: true);
+                return Text($"PID {pid} {how}; {file} not opened. {StillOpen(how, "open_pbip")}", [], error: true);
             closed.Add($"PID {pid} {how}");
         }
         return Reopen(file, closed.Count == 0 ? "No Desktop was running" : string.Join("; ", closed));
     }
 
+    // What to do when Close returned with Desktop still running.
+    static string StillOpen(string how, string tool) => how.StartsWith("still closing", StringComparison.Ordinal)
+        ? $"Call {tool} again: it goes on waiting for the shutdown."
+        : "Use restart_desktop if it is stuck.";
+
     // Close gracefully: answer dialogs, WM_CLOSE, wait 60 s. While Desktop is busy (a refresh
     // still cancelling, a reload of ours still running, a file still loading) it drops
-    // WM_CLOSE, so the wait goes on up to 3 min and WM_CLOSE is posted once it is free. Then end the process by PID if it
+    // WM_CLOSE, so the wait goes on up to 3 min and WM_CLOSE is posted once it is free. Once Desktop
+    // has taken the close it shuts down, and the wait goes on (up to 3 min) while it still uses
+    // CPU. Then end the process by PID if it
     // has no window left (a closing Desktop that hangs), or if killWithWindow is set.
     static string Close(int pid, bool killWithWindow)
     {
         using var p = Desktop.TryProcess(pid);
         if (p == null) return "had already exited";
         var main = Desktop.MainHandle(pid);
+        // Windows that took a WM_CLOSE: when one of them is gone, Desktop is shutting down.
+        var posted = new HashSet<IntPtr>();
+        var cpu = new Desktop.CpuWatch(pid);
         var sw = Stopwatch.StartNew();
         var answered = new List<string>();
         // When WM_CLOSE was last posted (null: post now) and when a dialog was last seen.
@@ -907,9 +917,30 @@ public static class Tools
         var deadline = TimeSpan.FromSeconds(60);
         var max = TimeSpan.FromMinutes(3);
         string? busyWith = null;
+        var shuttingDown = false;
         while (!p.WaitForExit(1000) && sw.Elapsed < deadline)
         {
-            if (main == IntPtr.Zero) continue;
+            var idle = cpu.Idle;
+            // While Desktop starts, its splash and its main window take turns as the process's
+            // main window, and the splash then closes. A handle that is gone without having
+            // taken our WM_CLOSE was not the main window: take the current one.
+            if (main == IntPtr.Zero || (!Win32.IsWindow(main) && !posted.Contains(main)))
+            {
+                var now = Desktop.MainHandle(pid);
+                if (now != main) { main = now; closeSent = null; }
+            }
+            // After the close is taken the main window goes, an untitled window stays, and
+            // Desktop waits for its engine, WebView2 and Mashup child processes to end: under
+            // load 30 s and more. Wait while they still use CPU; one that stopped hangs. Under
+            // load one pass of this loop took over 10 s, so the margin is 30 s, as for busy.
+            if (posted.Any(h => !Win32.IsWindow(h)))
+            {
+                shuttingDown = true;
+                if (idle >= Desktop.Stalled) break;
+                deadline = TimeSpan.FromTicks(Math.Min(max.Ticks, Math.Max(deadline.Ticks, (sw.Elapsed + TimeSpan.FromSeconds(30)).Ticks)));
+                continue;
+            }
+            if (main == IntPtr.Zero || !Win32.IsWindow(main)) continue;
             var all = Desktop.Dialogs(pid, main);
             var dialogs = all.Where(d => d.Buttons.Length > 0).ToList();
             var cancelling = dialogs.Any(d => IsRefreshDialog(d) && cancelled.Contains(d.Handle) && d.Buttons.Contains("Cancel"));
@@ -963,7 +994,7 @@ public static class Tools
             var quiet = TimeSpan.FromSeconds(10);
             if (closeSent == null || (sw.Elapsed - closeSent >= quiet && sw.Elapsed - lastDialog >= quiet))
             {
-                Win32.PostMessage(main, 0x0010 /*WM_CLOSE*/, IntPtr.Zero, IntPtr.Zero);
+                if (Win32.PostMessage(main, 0x0010 /*WM_CLOSE*/, IntPtr.Zero, IntPtr.Zero)) posted.Add(main);
                 closeSent = sw.Elapsed;
             }
         }
@@ -975,7 +1006,10 @@ public static class Tools
         if (busyWith != null) said += $" (waited for {busyWith})";
         var waited = $"{sw.Elapsed.TotalSeconds:F0} s";
         if (p.HasExited) return $"closed in {waited}{said}";
-        if (!Desktop.HasVisibleWindow(pid) || killWithWindow)
+        var stalled = cpu.Idle >= Desktop.Stalled;
+        if (shuttingDown && !stalled)
+            return $"still closing after {waited}{said}: its main window is closed and Desktop is still shutting down (CPU rising); not ended";
+        if (!Desktop.HasVisibleWindow(pid) || killWithWindow || shuttingDown)
         {
             // It can exit between the check and the kill; Kill then throws.
             try { p.Kill(entireProcessTree: true); }

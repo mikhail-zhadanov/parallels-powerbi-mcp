@@ -3,20 +3,21 @@
 Claude Code can see and operate Power BI Desktop running in a Windows VM on
 your Mac with Parallels.
 
-![Power BI Desktop with the demo report, opened and refreshed by Claude Code](docs/screenshot.png)
-
 Internally the server is called pbi-desktop-mcp; the Claude Code plugin is
 pbi-desktop. In this README, "guest" means the Windows VM. A PBIP is a Power BI
 project: a report saved as a folder of text files instead of one `.pbix` file.
 
 ## What you can ask Claude
 
-- "Open ~/dev/sales/Sales.pbip in Power BI and refresh it."
-- "Why does the measure Margin % return blank? Run a DAX query to check."
-- "Take a screenshot of page 2."
-- "Click North in the Region slicer and tell me what the card shows."
-- "I edited the TMDL files. Reload the model in Desktop."
-- "Close Power BI Desktop without saving."
+Claude writes the report files on your Mac and uses Power BI Desktop in the VM
+to open, refresh and check them.
+
+- "Create a PBIP report in ~/dev/sales from sales.csv: one page with revenue
+  by month and a Region slicer. Open it in Power BI."
+- "Add a bar chart of revenue by product to page 1 and show me how it looks."
+- "Add a measure Margin % and check it gives the right numbers."
+- "The Region slicer does not filter the card. Find out why and fix it."
+- "Refresh the report and tell me if anything fails."
 
 ## Requirements
 
@@ -33,8 +34,8 @@ project: a report saved as a folder of text files instead of one `.pbix` file.
 Run these commands in Claude Code:
 
 1. `/plugin marketplace add mikhail-zhadanov/parallels-powerbi-mcp`
-2. `/plugin install pbi-desktop@parallels-powerbi-mcp`. When asked, enter the
-   name of your VM. Run `prlctl list -a` in Terminal to see the names.
+2. `/plugin install pbi-desktop@parallels-powerbi-mcp`. Leave "Parallels VM
+   name" empty; the running VM is used. Start the VM first.
 3. `/pbi-desktop:install`. This downloads the server into the VM. Until this
    step is done, `/mcp` shows the server as not connected. That is expected.
 4. `/mcp`, then reconnect `plugin:pbi-desktop:pbi-desktop`.
@@ -93,8 +94,9 @@ All parameters and limits: [docs/TOOLS.md](docs/TOOLS.md).
 - **Server not connected, "not installed in the guest"**: run `/pbi-desktop:install`, then `/mcp`.
 - **"Desktop Bridge pipe ... is not available"**: turn on the preview feature
   (see Requirements) and restart Desktop.
-- **"cannot run a command in the VM"**: start the VM, or fix the VM name in
-  `/config`. It must match `prlctl list -a`.
+- **"no Parallels VM is running"** or **"cannot run a command in the VM"**:
+  start the VM and log on to Windows. With several VMs running, set "Parallels
+  VM name" in `/plugin`.
 - **"Port 47100 is already held"**: another program in the VM uses the port.
   Stop it and run `/pbi-desktop:install` again. For manual installs, see
   [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#custom-port).

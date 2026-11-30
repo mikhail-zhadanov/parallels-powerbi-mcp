@@ -8,8 +8,8 @@ Install (or update) the pbi-desktop-mcp server in the Parallels Windows guest.
 This is also the update path: after a plugin update the guest still runs the
 old server until this runs again, and every tool reply then starts with
 `Version mismatch: plugin X, guest server Y`.
-The plugin option `vm_name` names the VM (default "Windows 11"); the user
-changes it in `/config`.
+The plugin option `vm_name` names the VM. When it is empty, the one running
+Parallels VM is used.
 
 The installer is `${CLAUDE_PLUGIN_ROOT}/scripts/install.ps1`. The guest sees the
 Mac home folder as `\\Mac\Home`, so the script runs from there. It downloads
@@ -23,12 +23,11 @@ Arguments from the user: `$ARGUMENTS`. Allowed are `-Version vX.Y.Z` (a release
 tag, default latest). Put them at the end of the command below. Refuse anything
 else.
 
-Run this with the Bash tool, exactly as written apart from the arguments. The
-`case` line falls back to the default when the option was never saved.
+Run this with the Bash tool, exactly as written apart from the arguments. `pick_vm`
+uses the running VM when the option is empty.
 
 ```sh
-VM='${user_config.vm_name}'
-case $VM in '${'*|'') VM="Windows 11";; esac
+. '${CLAUDE_PLUGIN_ROOT}/scripts/pick-vm.sh' && pick_vm '${user_config.vm_name}' &&
 SCRIPT='${CLAUDE_PLUGIN_ROOT}/scripts/install.ps1'
 case $SCRIPT in "$HOME"/*) ;; *) echo "the plugin is not under the Mac home folder, so the guest cannot see it: $SCRIPT" >&2; false;; esac &&
 prlctl exec "$VM" --current-user powershell -NoProfile -ExecutionPolicy Bypass \
@@ -44,8 +43,9 @@ On failure, show the error and explain it in one or two sentences:
 
 - `prlctl: command not found`: Parallels Desktop Pro or Business is needed, with
   `prlctl` on the Mac `PATH`.
-- The VM is not found or not running: start it, or fix `vm_name` in `/config`
-  (`prlctl list -a` lists the names).
+- No VM running: start the Windows VM and log on. Several running: set the
+  plugin option "Parallels VM name" in `/plugin`, or stop the other VMs.
+- The VM is not found: fix the option, it must match `prlctl list -a`.
 - `Download of pbi-desktop-mcp.exe failed`: the guest has no internet access, or
   the release or tag does not exist.
 - No `LISTEN` and exit code 1: the script printed the end of `server.log`; the

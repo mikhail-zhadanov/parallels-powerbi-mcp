@@ -48,9 +48,11 @@ You see these in `/mcp` or with `claude --debug`.
 
 - `pbi-desktop: prlctl not found on PATH`: install Parallels Desktop Pro or
   Business. `prlctl` ships with it, usually in `/usr/local/bin`.
-- `cannot run a command in the VM "..."`: start the VM, or fix the VM name.
-  The name must match `prlctl list -a`. Change it in `/config` (plugin option
-  `vm_name`).
+- `no Parallels VM is running`: start the Windows VM and log on.
+- `several VMs are running`: set the plugin option "Parallels VM name" in
+  `/plugin`, or stop the other VMs.
+- `cannot run a command in the VM "..."`: start the VM, or fix the option
+  "Parallels VM name". It must match `prlctl list -a`.
 - `pbi-desktop-mcp is not installed in the guest`: run `/pbi-desktop:install`,
   then `/mcp`.
 - `unexpected answer from the guest for %LOCALAPPDATA%`: the guest did not
@@ -88,3 +90,29 @@ You see these in `/mcp` or with `claude --debug`.
   Remove the manual one with `claude mcp remove pbi-desktop -s user`.
 - `busy: ...`: another tool call still runs, or a refresh or reload still runs
   in Desktop after a timeout. See [TOOLS.md](TOOLS.md#busy-replies).
+- The Refresh dialog hangs (for example at "Evaluating...") and Cancel does
+  not take: `close_desktop` says "still open ... (waited for a refresh still
+  cancelling)", and `restart_desktop` refuses while the dialog is open. End
+  `PBIDesktop.exe` in the guest's Task Manager, then call `open_pbip`.
+
+## Very high CPU load in the guest
+
+These limits were seen only under extreme CPU load in the guest (about 24 busy
+threads per core). Under normal load the tools work as described.
+
+- A load can take longer than 100 s. Then `refresh`, `dax_query` or another
+  tool says "still loading ... after N s of waiting in this call". Wait, then
+  call the tool again. The second call does not wait for the load any more.
+- `close_desktop` right after `open_pbip` can say "still loading ... after
+  N s" without closing anything. Call `close_desktop` again once the load is
+  done.
+- A close can take more than 100 s while Desktop shuts down. The reply can
+  say "did not exit ...; ended by PID", and `open_pbip` can then take over
+  120 s, so Claude Code moves it to the background. Wait for the result.
+- The window of a new Desktop can take nearly 60 s to appear. If the reply
+  says "no Desktop window appeared within 60 s", check with `screenshot`. If
+  Desktop is up, go on; if not, call `open_pbip` again.
+- A refresh of the demo once timed out after 300 s under 48 busy threads,
+  and its Refresh dialog then hung. See the entry about a hanging Refresh
+  dialog above.
+- The installer can take many minutes. Stop the CPU load first.

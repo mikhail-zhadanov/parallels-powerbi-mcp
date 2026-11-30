@@ -30,7 +30,7 @@ proxy nor for the Scheduled Task.
 ## The plugin launcher
 
 With the plugin, Claude Code runs `plugins/pbi-desktop/scripts/pbi-desktop-proxy`
-with the VM name from the plugin option `vm_name`. The script:
+with the VM name from the plugin option `vm_name` (empty: `pick-vm.sh` picks the one running VM). The script:
 
 1. checks that `prlctl` is on the `PATH`,
 2. asks the guest for the full path of the exe (`prlctl exec` does not expand

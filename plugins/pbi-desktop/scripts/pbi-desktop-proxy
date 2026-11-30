@@ -1,10 +1,10 @@
 #!/bin/sh
 # Starts the pbi-desktop-mcp relay (--proxy) in the Parallels guest.
-# Usage: pbi-desktop-proxy [VM name] [extra proxy args, for example --port 47101]
+# Usage: pbi-desktop-proxy [VM name, empty = the running VM] [extra proxy args, for example --port 47101]
 # stdout is the MCP channel: nothing may be written to it before the exec, so
 # every message goes to stderr and the helper prlctl calls get no stdin.
 
-VM=${1:-Windows 11}
+ARG1=$1
 [ $# -gt 0 ] && shift
 
 err() {
@@ -15,9 +15,12 @@ err() {
 command -v prlctl >/dev/null 2>&1 ||
   err "prlctl not found on PATH. It ships with Parallels Desktop Pro or Business (usually /usr/local/bin/prlctl)."
 
+. "$(dirname "$0")/pick-vm.sh"
+pick_vm "$ARG1" || exit 1
+
 # prlctl exec does not expand %LOCALAPPDATA%, so ask the guest for the full path.
 out=$(prlctl exec "$VM" --current-user cmd /c 'echo %LOCALAPPDATA%\Programs\pbi-desktop-mcp\pbi-desktop-mcp.exe' </dev/null) ||
-  err "cannot run a command in the VM \"$VM\". Check that it is running and that the name matches \`prlctl list -a\` (plugin option vm_name, change it in /config)."
+  err "cannot run a command in the VM \"$VM\". Check that it is running and that the name matches \`prlctl list -a\` (plugin option "Parallels VM name", change it in /plugin)."
 EXE=$(printf '%s' "$out" | tr -d '\r\n')
 case $EXE in
   ?:\\*) ;;

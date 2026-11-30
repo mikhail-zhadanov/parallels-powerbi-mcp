@@ -444,6 +444,64 @@ static class Desktop
             .Aggregate(Of(pid), (t, id) => t + Of(Convert.ToInt32(id)));
     }
 
+    // Whether Desktop is still working: the CPU time of Desktop and the processes below it
+    // went up within the last `Stalled`. During a shutdown under heavy guest load the longest
+    // span without any rise was 5 to 10 s; a hang shows none at all. Child processes end
+    // during the shutdown, so a drop resets the baseline instead of counting.
+    public sealed class CpuWatch(int pid)
+    {
+        TimeSpan last = TreeCpuTime(pid);
+        readonly Stopwatch sinceRise = Stopwatch.StartNew();
+
+        public TimeSpan Idle
+        {
+            get
+            {
+                var now = TreeCpuTime(pid);
+                if (now > last) sinceRise.Restart();
+                last = now;
+                return sinceRise.Elapsed;
+            }
+        }
+    }
+
+    public static readonly TimeSpan Stalled = TimeSpan.FromSeconds(20);
+
+    // CPU time of Desktop and every process below it: the engine, the Mashup containers and
+    // WebView2 with its own children. After "Don't save" Desktop itself used almost no CPU for
+    // 30 s and more while it waited for its WebView2 and Mashup child processes to end.
+    public static TimeSpan TreeCpuTime(int pid)
+    {
+        var children = new Dictionary<int, List<int>>();
+        var created = new Dictionary<int, string>();
+        using (var q = new ManagementObjectSearcher("SELECT ProcessId, ParentProcessId, CreationDate FROM Win32_Process"))
+        using (var rs = q.Get())
+            foreach (ManagementObject o in rs)
+                using (o)
+                {
+                    var id = Convert.ToInt32(o["ProcessId"]);
+                    var parent = Convert.ToInt32(o["ParentProcessId"]);
+                    // WMI dates (yyyymmddHHMMSS.ffffff+zzz) sort as text.
+                    created[id] = o["CreationDate"]?.ToString() ?? "";
+                    if (!children.TryGetValue(parent, out var list)) children[parent] = list = [];
+                    list.Add(id);
+                }
+        var total = TimeSpan.Zero;
+        var todo = new Stack<int>([pid]);
+        while (todo.Count > 0)
+        {
+            var id = todo.Pop();
+            using var p = TryProcess(id);
+            try { total += p?.TotalProcessorTime ?? TimeSpan.Zero; }
+            catch (InvalidOperationException) { }
+            // A parent PID can belong to an older, ended process and be reused: a child counts
+            // only when it started after its parent. That also rules out cycles.
+            foreach (var c in children.GetValueOrDefault(id) ?? [])
+                if (string.CompareOrdinal(created[c], created.GetValueOrDefault(id, "")) > 0) todo.Push(c);
+        }
+        return total;
+    }
+
     // Zero when the process has exited or has no main window yet.
     public static IntPtr MainHandle(int pid)
     {

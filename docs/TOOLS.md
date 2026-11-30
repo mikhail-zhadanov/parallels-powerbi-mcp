@@ -210,6 +210,10 @@ Closes Desktop cleanly.
   tool then waits up to 3 min in total and closes as soon as Desktop is free.
   It also keeps waiting while Desktop shows its progress window ("Working on
   it") during the shutdown. The Refresh dialog gets Cancel once, not again.
+- Once Desktop has taken the close, it keeps waiting (up to 3 min) while
+  Desktop and its child processes still use CPU. If the wait ends first, the
+  reply says `still closing`: call the tool again. After 20 s without any CPU
+  use, Desktop is ended by PID.
 - `reopen: true` opens the same PBIP again. The model is empty then: run
   `refresh`. The reopen returns with `loading: true`, as `open_pbip` does.
 - `pbip`: see above.
