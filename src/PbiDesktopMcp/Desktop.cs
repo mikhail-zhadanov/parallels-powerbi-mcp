@@ -110,8 +110,11 @@ static class Desktop
     {
         var all = List();
         foreach (var gone in Loading.Keys.Except(all.Select(i => i.Pid))) Loading.TryRemove(gone, out _);
-        // A loading instance is matched by its command-line file (List); after the wait the
+        // A loading instance is matched by the file it was opened with: its bridge can already
+        // answer, with no file yet, and with another instance running the call then said "No
+        // Desktop instance has ... open" right after open_pbip keepOthers. After the wait the
         // bridge knows the file and the unsaved state.
+        all = all.Select(i => i.File == null && Loading.TryGetValue(i.Pid, out var f) ? i with { File = f } : i).ToList();
         var pick = Choose(all, pbip);
         if (!Loading.ContainsKey(pick.Pid)) return pick;
         WaitForLoading(pick.Pid);
@@ -467,6 +470,12 @@ static class Desktop
 
     public static readonly TimeSpan Stalled = TimeSpan.FromSeconds(20);
 
+    // CPU share of one core, Desktop plus every process below it, at or under which Desktop
+    // counts as idle. Measured on a 14-table report with two other Desktops running: idle 1 to
+    // 7 % per second; while it evaluated its queries after a reload 40 to 120 %; the hung
+    // Desktop after a Refresh press 6 to 8 % (Desktop and engine).
+    public const double IdleCpuShare = 0.15;
+
     // CPU time of Desktop and every process below it: the engine, the Mashup containers and
     // WebView2 with its own children. After "Don't save" Desktop itself used almost no CPU for
     // 30 s and more while it waited for its WebView2 and Mashup child processes to end.
@@ -500,6 +509,72 @@ static class Desktop
                 if (string.CompareOrdinal(created[c], created.GetValueOrDefault(id, "")) > 0) todo.Push(c);
         }
         return total;
+    }
+
+    // Desktop goes on working after file.reload/v1: the bridge reports the file again while
+    // Desktop still evaluates every query of the model (2 to 30 s more, with the tree at 40 to
+    // 120 % of one core), and a Refresh press shortly after those evaluations hung Desktop for
+    // good. Ready means, on every 1 s poll for `quiet` in a row: the bridge answers with the
+    // file, no window of Desktop's own (progress window or dialog) is open, the window responds,
+    // and Desktop with all its child processes uses at most IdleCpuShare of one core.
+    // Returns null when ready. Otherwise the reason when `limit` ran out, or at once when
+    // Desktop shows the signs of the hang (Hung) for HangAfter.
+    public static Busy? WaitReady(int pid, TimeSpan quiet, TimeSpan limit)
+    {
+        var sw = Stopwatch.StartNew();
+        var calm = Stopwatch.StartNew();
+        var cpu = (Time: TreeCpuTime(pid), At: sw.Elapsed);
+        var hung = new Stopwatch();
+        while (true)
+        {
+            Thread.Sleep(1000);
+            var main = MainHandle(pid);
+            var responding = Responding(pid);
+            if (responding == null) return new("Desktop exited", false);
+            var now = (Time: TreeCpuTime(pid), At: sw.Elapsed);
+            var share = (now.Time - cpu.Time).TotalSeconds / Math.Max(0.001, (now.At - cpu.At).TotalSeconds);
+            cpu = now;
+            var state = BridgeState(pid);
+            var windows = main == IntPtr.Zero ? [] : Dialogs(pid, main);
+            var busy = state ?? (main == IntPtr.Zero ? "no main window"
+                : windows.Count > 0 ? DialogSummary(windows)
+                : responding != true ? "the window does not respond"
+                : share > IdleCpuShare ? $"Desktop and its child processes use {share:P0} of one CPU core"
+                : "");
+            if (Hung(state, windows, share)) { if (!hung.IsRunning) hung.Restart(); }
+            else hung.Reset();
+            if (hung.Elapsed >= HangAfter)
+                return new($"for {hung.Elapsed.TotalSeconds:F0} s only Desktop's progress window ({string.Join("; ", windows)}), the Desktop Bridge answers HostNotReady, and Desktop with its child processes uses {share:P0} of one CPU core", true);
+            if (busy != "") calm.Restart();
+            else if (calm.Elapsed >= quiet) return null;
+            if (sw.Elapsed >= limit) return new(busy == "" ? $"quiet for only {calm.Elapsed.TotalSeconds:F0} s" : busy, false);
+        }
+    }
+
+    public record Busy(string Reason, bool Hung);
+
+    // The hang after a Refresh press (TRAPS.md): Desktop's progress window ("Working on it", no
+    // buttons) and nothing else, the bridge HostNotReady, and the CPU of an idle Desktop. A
+    // reload shows the same window and HostNotReady too, but for about 5 s and mostly at 60 %
+    // of one core and more.
+    public static bool Hung(string? bridgeState, List<Dialog> windows, double share) =>
+        bridgeState == HostNotReadyText && windows.Count > 0 && windows.All(d => d.Buttons.Length == 0) && share <= IdleCpuShare;
+
+    // Both hangs lasted until Desktop was ended (7 and 12 min); a reload shows the progress
+    // window with HostNotReady for about 5 s.
+    public static readonly TimeSpan HangAfter = TimeSpan.FromSeconds(30);
+
+    const string HostNotReadyText = "the Desktop Bridge answers HostNotReady";
+
+    // null when the bridge answers with a file open, else why not.
+    public static string? BridgeState(int pid)
+    {
+        try
+        {
+            var f = (string?)Bridge(pid, "application.state.get/v1", new { }, TimeSpan.FromSeconds(3), connectMs: 1000)?["currentFilePath"];
+            return string.IsNullOrEmpty(f) ? "the bridge reports no file open" : null;
+        }
+        catch (McpException ex) { return ex.Message.Contains("HostNotReady") ? HostNotReadyText : ex.Message; }
     }
 
     // Zero when the process has exited or has no main window yet.

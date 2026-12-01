@@ -157,7 +157,7 @@ public static class Tools
     }
 
     [McpServerTool(Name = "refresh", Destructive = false, Idempotent = true)]
-    [Description("Full data refresh of the model open in Desktop, the same as clicking Refresh on Desktop's Home ribbon: re-runs every query and also adds new source columns (schema sync), which a Power BI service refresh never does. Waits until Desktop's Refresh dialog closes and the model reports a new refresh time. Desktop can ignore a press right after loading a file: with no Refresh dialog and no new refresh time 10 s after a press it presses again, at most 3 presses, and the reply says so. Returns FAILED with every per-table error as soon as that dialog shows errors; the dialog then stays open (close it with input dialogButton \"Close\"). After timeoutSeconds it presses Cancel and returns the dialog's text. Refuses to start while a Desktop dialog is open. Never run it in parallel with apply_external_changes." + DialogsDoc)]
+    [Description("Full data refresh of the model open in Desktop, the same as clicking Refresh on Desktop's Home ribbon: re-runs every query and also adds new source columns (schema sync), which a Power BI service refresh never does. Waits until Desktop's Refresh dialog closes and the model reports a new refresh time. Desktop can ignore a press right after loading a file: with no Refresh dialog and no new refresh time 10 s after a press it presses again, at most 3 presses, and the reply says so. Returns FAILED with every per-table error as soon as that dialog shows errors; the dialog then stays open (close it with input dialogButton \"Close\"). After timeoutSeconds it presses Cancel and returns the dialog's text. Refuses to start while a Desktop dialog is open. Before pressing it waits up to 60 s until Desktop is ready (bridge answers with the file, no progress window, Desktop and its child processes idle for 3 s), because a press while Desktop still works on a reload hung it for good; it refuses when Desktop is still busy then. When a press hangs Desktop (no Refresh dialog, only Desktop's progress window, the bridge HostNotReady, no CPU use, for 30 s) it returns at once and says to call restart_desktop. Never run it in parallel with apply_external_changes." + DialogsDoc)]
     public static CallToolResult Refresh(
         [Description("Give up after this many seconds (default 300).")] int timeoutSeconds = 300,
         [Description(PbipDoc)] string? pbip = null)
@@ -168,7 +168,13 @@ public static class Tools
         var inst = Desktop.Pick(pbip);
         var main = Desktop.MainWindow(inst.Pid);
         var open = Desktop.Dialogs(inst.Pid, main);
-        if (open.Count > 0) return Text("Refused: a Desktop dialog is open. Close it first (input dialogButton), then retry.", open, error: true);
+        if (open.Any(d => d.Buttons.Length > 0)) return Text("Refused: a Desktop dialog is open. Close it first (input dialogButton), then retry.", open, error: true);
+        // A press while Desktop still works on a reload (its own, or a file change applied
+        // from the banner) hung Desktop for good. Press only once Desktop is ready.
+        if (Desktop.WaitReady(inst.Pid, ReadyQuiet, TimeSpan.FromSeconds(60)) is { } notReady)
+            return Text(notReady.Hung
+                ? $"Refused: Desktop is stuck ({notReady.Reason}), so Refresh was not pressed. Desktop does not recover from this: call restart_desktop."
+                : $"Refused: Desktop is still busy after 60 s of waiting ({notReady.Reason}), so Refresh was not pressed. Retry when it has finished.", Desktop.Dialogs(inst.Pid, main), error: true);
 
         // Not a TMSL refresh through Analysis Services: that one binds the model's existing
         // columns only, drops a new source column silently and reported success on a model
@@ -204,11 +210,27 @@ public static class Tools
         var seen = false;
         var failedReads = 0;
         TimeSpan? otherSince = null;
+        // A press that hung Desktop: no Refresh dialog ever, only Desktop's progress window
+        // ("Working on it"), the bridge answering HostNotReady, and almost no CPU. A taken press
+        // shows the Refresh dialog within about 1 s; both hangs stayed like this until Desktop
+        // was ended (150 s and more), so waiting out the timeout only delays restart_desktop.
+        TimeSpan? hungSince = null;
+        (TimeSpan Time, TimeSpan At)? cpu = null;
         while (true)
         {
             Thread.Sleep(1000);
             var dialogs = Desktop.Dialogs(inst.Pid, main);
             var progress = dialogs.FirstOrDefault(IsRefreshDialog);
+            if (!seen && progress == null && dialogs.Count > 0 && dialogs.All(d => d.Buttons.Length == 0))
+            {
+                var now = (Time: Desktop.TreeCpuTime(inst.Pid), At: sw.Elapsed);
+                var share = cpu is { } c ? (now.Time - c.Time).TotalSeconds / Math.Max(0.001, (now.At - c.At).TotalSeconds) : double.MaxValue;
+                cpu = now;
+                hungSince = Desktop.Hung(Desktop.BridgeState(inst.Pid), dialogs, share) ? hungSince ?? sw.Elapsed : null;
+                if (hungSince != null && sw.Elapsed - hungSince >= Desktop.HangAfter)
+                    return Text($"Refresh hung ({where}): {sw.Elapsed.TotalSeconds:F0} s after the press there is still no Refresh dialog, only Desktop's progress window; the Desktop Bridge answers HostNotReady, and Desktop with its child processes uses {share:P0} of one CPU core. Desktop does not recover from this: call restart_desktop.", dialogs, error: true);
+            }
+            else (hungSince, cpu) = (null, null);
             if (progress != null)
             {
                 seen = true;
@@ -273,6 +295,10 @@ public static class Tools
             return Text($"Refresh timed out after {timeoutSeconds} s ({where}).{cancel} {(progress == null ? "No Refresh dialog was open." : $"Desktop's {progress.Title} dialog showed:\n  {progress.Text.Replace(" / ", "\n  ")}")}", after, error: true);
         }
     }
+
+    // How long Desktop must be ready in a row before Refresh is pressed or a reload returns.
+    // The two hangs came 0.3 and 1.4 s after Desktop's last query evaluation of the reload.
+    static readonly TimeSpan ReadyQuiet = TimeSpan.FromSeconds(3);
 
     static string Ignored(int presses) => presses == 1 ? "" : $" Desktop ignored the first {(presses == 2 ? "press" : $"{presses - 1} presses")} of its Refresh button (no Refresh dialog within 10 s) and took press {presses}.";
 
@@ -374,7 +400,7 @@ public static class Tools
     }
 
     [McpServerTool(Name = "apply_external_changes")]
-    [Description("Reload the PBIP from disk into Desktop after files were edited outside Desktop (Desktop Bridge file.reload/v1). Same as clicking Apply on the 'files were changed externally' banner. Wait for it to return before calling refresh or dax_query. After a measure change dax_query sees the new definition at once, but report visuals can keep showing cached values until refresh. Returns an error after timeoutSeconds, or when a Desktop dialog with buttons (an error box) blocks it." + DialogsDoc)]
+    [Description("Reload the PBIP from disk into Desktop after files were edited outside Desktop (Desktop Bridge file.reload/v1). Same as clicking Apply on the 'files were changed externally' banner. Returns once Desktop is ready again: the file is open, no progress window is up, and Desktop and its child processes have been idle for 3 s (Desktop goes on evaluating every query for seconds after it reports the file open). Wait for it to return before calling refresh or dax_query. If Desktop is stuck after the reload, the reply says so and to call restart_desktop. After a measure change dax_query sees the new definition at once, but report visuals can keep showing cached values until refresh. Returns an error after timeoutSeconds, or when a Desktop dialog with buttons (an error box) blocks it." + DialogsDoc)]
     public static CallToolResult ApplyExternalChanges(
         [Description("Also re-apply the semantic model definition (TMDL). Default true.")] bool reloadModelDefinition = true,
         [Description("Give up after this many seconds (default 300).")] int timeoutSeconds = 300,
@@ -408,8 +434,15 @@ public static class Tools
                 catch (McpException) { }
                 if (back || !Desktop.Pids().Contains(inst.Pid)) break;
             }
+            var open = sw.Elapsed.TotalSeconds;
+            // With the file back, Desktop still evaluates every query and applies the result;
+            // a Refresh press in that phase hung it for good. Return only once it is ready.
+            var notReady = back ? Desktop.WaitReady(inst.Pid, ReadyQuiet, TimeSpan.FromMinutes(3)) : null;
             if (failed != null) throw failed;
-            return ($"file.reload/v1 success={ok} after {reply:F1} s; file open again={back} after {sw.Elapsed.TotalSeconds:F1} s (PID {inst.Pid}, {inst.File}). Desktop returns to the first page. Visuals may show cached values until refresh.", !ok || !back);
+            var ready = !back ? "" : notReady == null ? $"; ready after {sw.Elapsed.TotalSeconds:F1} s"
+                : notReady.Hung ? $"; Desktop is STUCK after {sw.Elapsed.TotalSeconds:F1} s ({notReady.Reason}): it does not recover from this, call restart_desktop"
+                : $"; NOT ready after {sw.Elapsed.TotalSeconds:F1} s ({notReady.Reason}): do not call refresh yet, check with screenshot";
+            return ($"file.reload/v1 success={ok} after {reply:F1} s; file open again={back} after {open:F1} s{ready} (PID {inst.Pid}, {inst.File}). Desktop returns to the first page. Visuals may show cached values until refresh.", !ok || !back || notReady != null);
         });
     }
 
@@ -778,7 +811,7 @@ public static class Tools
     static int Seconds(int s) => Math.Clamp(s, 1, 86400);
 
     [McpServerTool(Name = "restart_desktop", Destructive = true)]
-    [Description("LAST RESORT: restart Power BI Desktop on the same PBIP, only when Desktop is stuck. For a normal close and reopen use close_desktop with reopen: true. It closes the way close_desktop does ('Don't save', never Save) and kills only if Desktop does not exit within 60 s (up to 3 min while Desktop is busy, as close_desktop says). First watches Desktop for waitSeconds and refuses when: a dialog is open (close it with input dialogButton instead), Desktop answers normally, Desktop or its engine is still using CPU (a slow load, not a hang), or a restart already happened in the last 10 minutes. Changes made inside Desktop and not saved are lost; files on disk are kept. The model is empty after the restart: run refresh. The reopen returns once the new window is up, with 'loading: true'; the next call of any tool waits until Desktop has loaded the file (up to 100 s)." + DialogsDoc)]
+    [Description("LAST RESORT: restart Power BI Desktop on the same PBIP, only when Desktop is stuck. For a normal close and reopen use close_desktop with reopen: true. It closes the way close_desktop does ('Don't save', never Save) and kills only if Desktop does not exit within 60 s (up to 3 min while Desktop is busy, as close_desktop says). First watches Desktop for waitSeconds and refuses when: a dialog is open that waits for an answer (save prompt, error, a failed refresh: close it with input dialogButton instead), Desktop answers normally, Desktop or its engine is still using CPU (a slow load, not a hang), or a restart already happened in the last 10 minutes. A running Refresh or Load dialog (with Cancel) does not stop it when the dialog is frozen: its text and buttons do not change and Desktop with all its child processes uses no CPU (at most 15 % of one core) for the whole watch; it refuses as soon as the dialog changes or closes, or when the CPU is used. A refresh that waits for a slow source looks the same, so pass a longer waitSeconds for slow sources. Changes made inside Desktop and not saved are lost; files on disk are kept. The model is empty after the restart: run refresh. The reopen returns once the new window is up, with 'loading: true'; the next call of any tool waits until Desktop has loaded the file (up to 100 s)." + DialogsDoc)]
     public static CallToolResult RestartDesktop(
         [Description("Seconds to watch Desktop before deciding it is stuck (default 120, minimum 60).")] int waitSeconds = 120,
         [Description(PbipDoc + " If Desktop is not running, this file is opened.")] string? pbip = null)
@@ -807,12 +840,32 @@ public static class Tools
         // a smaller step helps, is a reason not to kill it.
         var sw = Stopwatch.StartNew();
         var cpu0 = Desktop.CpuTime(inst.Pid);
+        var tree0 = Desktop.TreeCpuTime(inst.Pid);
         var lastState = "";
+        // A Refresh dialog can hang at "Evaluating..." for 40 min and more, with Cancel doing
+        // nothing; only ending Desktop helps. It counts as frozen when it is a running Refresh
+        // or Load dialog (Cancel offered, so it waits for nobody), its text and buttons never
+        // change, and Desktop with all its child processes uses no CPU over the whole watch.
+        // Every other dialog waits for an answer (save prompt, error, a failed refresh) and
+        // keeps its refusal. See TRAPS.md.
+        string? frozen = null;
         while (sw.Elapsed < TimeSpan.FromSeconds(waitSeconds))
         {
             var dialogs = Desktop.Dialogs(inst.Pid, main);
-            if (dialogs.Any(d => d.Buttons.Length > 0))
-                return Text("Refused: a dialog is open. Close it with input dialogButton (for example \"Cancel\"), then check again with screenshot.", dialogs, error: true);
+            var asking = dialogs.Where(d => d.Buttons.Length > 0).ToList();
+            if (asking.Any(d => !(IsRefreshDialog(d) && d.Buttons.Contains("Cancel"))))
+                return Text("Refused: a dialog is open that waits for an answer. Close it with input dialogButton (for example \"Cancel\"), then check again with screenshot.", dialogs, error: true);
+            if (asking.Count > 0 || frozen != null)
+            {
+                var now = string.Join("; ", asking);
+                if (frozen != null && now != frozen)
+                    return Text(asking.Count == 0
+                        ? $"Refused: the Refresh dialog closed after {sw.Elapsed.TotalSeconds:F0} s of watching, so Desktop is not stuck. Check with screenshot."
+                        : $"Refused: the Refresh dialog changed after {sw.Elapsed.TotalSeconds:F0} s of watching, so the refresh is still working. Wait and check again.", dialogs, error: true);
+                frozen = now;
+                Thread.Sleep(3000);
+                continue;
+            }
             try
             {
                 var state = Desktop.Bridge(inst.Pid, "application.state.get/v1", new { }, TimeSpan.FromSeconds(3), connectMs: 1000);
@@ -827,14 +880,25 @@ public static class Tools
             Thread.Sleep(3000);
         }
         var cpuShare = (Desktop.CpuTime(inst.Pid) - cpu0).TotalSeconds / sw.Elapsed.TotalSeconds;
-        if (cpuShare > 0.2)
-            return Text($"Refused: Desktop and its engine used {cpuShare:P0} of one CPU core over {sw.Elapsed.TotalSeconds:F0} s, so it is still working. Wait and check again.", Desktop.Dialogs(inst.Pid, main), error: true);
-
-        var evidence = $"stuck for {sw.Elapsed.TotalSeconds:F0} s: {lastState}; CPU {cpuShare:P0} of one core; responding={Desktop.Responding(inst.Pid)?.ToString() ?? "exited"}";
+        string evidence;
+        if (frozen != null)
+        {
+            var treeShare = (Desktop.TreeCpuTime(inst.Pid) - tree0).TotalSeconds / sw.Elapsed.TotalSeconds;
+            if (treeShare > Desktop.IdleCpuShare)
+                return Text($"Refused: the Refresh dialog did not change, but Desktop and its child processes used {treeShare:P1} of one CPU core over {sw.Elapsed.TotalSeconds:F0} s, so the refresh may still be working. Wait and check again.", Desktop.Dialogs(inst.Pid, main), error: true);
+            evidence = $"Refresh dialog unchanged for {sw.Elapsed.TotalSeconds:F0} s: {frozen}; Desktop and its child processes used {treeShare:P1} of one CPU core";
+        }
+        else
+        {
+            if (cpuShare > 0.2)
+                return Text($"Refused: Desktop and its engine used {cpuShare:P0} of one CPU core over {sw.Elapsed.TotalSeconds:F0} s, so it is still working. Wait and check again.", Desktop.Dialogs(inst.Pid, main), error: true);
+            evidence = $"stuck for {sw.Elapsed.TotalSeconds:F0} s: {lastState}; CPU {cpuShare:P0} of one core; responding={Desktop.Responding(inst.Pid)?.ToString() ?? "exited"}";
+        }
         lastRestart = DateTime.Now;
         // Try a clean close first, so Desktop ends in the same state as after a normal
         // close and reopen; kill only when it does not exit.
-        var how = Close(inst.Pid, killWithWindow: true);
+        // A frozen Refresh dialog ignores Cancel, so its "cancelling" is not waited for.
+        var how = Close(inst.Pid, killWithWindow: true, frozenDialog: frozen != null);
         return Reopen(file, $"PID {inst.Pid} {how} ({evidence})");
     }
 
@@ -898,7 +962,9 @@ public static class Tools
     // has taken the close it shuts down, and the wait goes on (up to 3 min) while it still uses
     // CPU. Then end the process by PID if it
     // has no window left (a closing Desktop that hangs), or if killWithWindow is set.
-    static string Close(int pid, bool killWithWindow)
+    // frozenDialog: restart_desktop proved the Refresh dialog frozen; a Cancel there does
+    // nothing, so it does not count as a refresh still cancelling.
+    static string Close(int pid, bool killWithWindow, bool frozenDialog = false)
     {
         using var p = Desktop.TryProcess(pid);
         if (p == null) return "had already exited";
@@ -943,7 +1009,7 @@ public static class Tools
             if (main == IntPtr.Zero || !Win32.IsWindow(main)) continue;
             var all = Desktop.Dialogs(pid, main);
             var dialogs = all.Where(d => d.Buttons.Length > 0).ToList();
-            var cancelling = dialogs.Any(d => IsRefreshDialog(d) && cancelled.Contains(d.Handle) && d.Buttons.Contains("Cancel"));
+            var cancelling = !frozenDialog && dialogs.Any(d => IsRefreshDialog(d) && cancelled.Contains(d.Handle) && d.Buttons.Contains("Cancel"));
             var reloading = Volatile.Read(ref holder) is { Tool: "apply_external_changes", Returned: true };
             // Desktop's own progress window: no buttons, "Working on it", "Loading data model",
             // "Preparing report". It is up while Desktop loads a file (WM_CLOSE is dropped then)

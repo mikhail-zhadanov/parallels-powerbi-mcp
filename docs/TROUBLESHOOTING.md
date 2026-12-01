@@ -90,10 +90,16 @@ You see these in `/mcp` or with `claude --debug`.
   Remove the manual one with `claude mcp remove pbi-desktop -s user`.
 - `busy: ...`: another tool call still runs, or a refresh or reload still runs
   in Desktop after a timeout. See [TOOLS.md](TOOLS.md#busy-replies).
-- The Refresh dialog hangs (for example at "Evaluating...") and Cancel does
-  not take: `close_desktop` says "still open ... (waited for a refresh still
-  cancelling)", and `restart_desktop` refuses while the dialog is open. End
-  `PBIDesktop.exe` in the guest's Task Manager, then call `open_pbip`.
+- The Refresh dialog hangs (for example at "Evaluating..." or "Evaluation
+  completed.") and Cancel does not take: `close_desktop` says "still open ...
+  (waited for a refresh still cancelling)". Call `restart_desktop`. It watches
+  the dialog for `waitSeconds` (default 120 s) and restarts Desktop when the
+  dialog did not change and Desktop used no CPU in that time. If it refuses
+  because the dialog changed or the CPU was used, the refresh is still
+  working: wait.
+- `refresh` or `apply_external_changes` says Desktop is stuck or hung ("only
+  Desktop's progress window ... HostNotReady"): Desktop shows "Working on it"
+  and never finishes. Call `restart_desktop`.
 
 ## Very high CPU load in the guest
 

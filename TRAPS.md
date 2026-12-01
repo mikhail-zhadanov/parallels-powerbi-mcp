@@ -114,6 +114,8 @@ it looked right, and what catches it next time.
   screenshot taken on the reply shows an empty report. Catches it:
   `apply_external_changes` polls `application.state.get/v1` until the file path
   comes back. Not proven that this also covers the canvas render on a large model.
+  It does not cover Desktop's own work after the reload either: see "A refresh
+  right after `apply_external_changes` hung Desktop for good" below.
 
 ## Input
 
@@ -296,6 +298,16 @@ it looked right, and what catches it next time.
   the file, but still took about 14 s each; 1.3 and 0.5 s a few minutes later.
   Not solved: a short slow period after the open; the calls are correct in it.
 
+- **A call right after `open_pbip keepOthers` said "No Desktop instance has ... open".**
+  With other instances running, `screenshot` with the new file's `pbip` failed
+  at once, twice. The new Desktop's bridge already answered, but with no file
+  yet, and that empty answer replaced the file it was started with, so
+  nothing matched. Why it looked right: with only one instance the call falls
+  back to that instance. Catches it: an instance that `open_pbip`,
+  `close_desktop reopen` or `restart_desktop` started is matched by the file it
+  was opened with until it has loaded. Tested: the same call then waited for
+  the load (64 s) and showed the report.
+
 - **`restart_desktop` restarted Desktop, then reported "An error occurred".**
   While waiting for the new Desktop, a bridge read timed out with
   `OperationCanceledException`, and only `McpException` was caught. Catches it:
@@ -399,13 +411,61 @@ it looked right, and what catches it next time.
   never got a close. Catches it: `Close` takes the current main window again
   when its handle is gone without having taken a WM_CLOSE.
 
-- **A hung Refresh dialog cannot be ended with the tools.** Under 48 busy
+- **A hung Refresh dialog could not be ended with the tools.** Under 48 busy
   threads a demo refresh timed out after 300 s. Its Refresh dialog then stayed
-  at "Evaluating..." for over 25 min, also after the load was gone. Cancel
-  (from `close_desktop` and from `input dialogButton`) did nothing.
-  `close_desktop` waits 3 min for the cancel each time and says "still open".
-  `restart_desktop` refuses while a dialog is open. Not fixed: the only way out
-  is to end `PBIDesktop.exe` by hand (see TROUBLESHOOTING.md).
+  at "Evaluating..." for over 25 min, also after the load was gone; under load
+  it was also seen at "Evaluation completed." for over 40 min. Cancel (from
+  `close_desktop` and from `input dialogButton`) did nothing. `close_desktop`
+  waits 3 min for the cancel each time and says "still open".
+  `restart_desktop` refused while any dialog with buttons was open, so the only
+  way out was Task Manager. Why the refusal looked right: most dialogs wait
+  for an answer (save prompt, error box), and a restart would throw the
+  question away. A running Refresh dialog waits for nobody. Catches it:
+  `restart_desktop` restarts through a Refresh or Load dialog that offers
+  Cancel when, for the whole watch, its text and buttons stay the same and
+  Desktop with all its child processes uses at most 15 % of one core. It
+  refuses for every other dialog, and as soon as the dialog changes or closes.
+  A frozen dialog's Cancel is pressed once and not waited for; Desktop is
+  ended by PID after 60 s. Tested: a refresh waiting in `Function.InvokeAfter`
+  (dialog "Sales / Evaluating...", 3.1 % CPU over 63 s) restarted; the same
+  with Cancel suppressed by a test hook was ended by PID after 60 s and
+  reopened; a refresh loading rows was refused after 4 s ("changed"); a dialog
+  stuck at "Waiting for other queries..." over a CPU-bound query was refused
+  at 86 % CPU; the save prompt was refused at once. A source that answers
+  slowly with no rows yet looks the same as a frozen dialog: pass a larger
+  `waitSeconds` for slow sources.
+
+- **A refresh right after `apply_external_changes` hung Desktop for good.**
+  Twice in one day on a 3-page report (about 60 visuals, an import model,
+  calculated columns), out of 33 apply-then-refresh cycles: the refresh
+  pressed Refresh, no Refresh dialog came, Desktop showed only its progress
+  window "Working on it", the bridge answered `HostNotReady`, Desktop and its
+  engine used 6 to 8 % of one core, and it stayed so until it was ended by PID
+  (12 and 7 min later). `dax_query` still worked during the hang. Desktop's
+  own trace (`Traces\Performance\PBIDesktop.<pid>.*.log`, written when
+  tracing is on) showed why the timing mattered: after every reload Desktop
+  evaluates each query again (45 evaluations for that report, 186 for a
+  14-table test report), and that goes on 2 to 6 s after the bridge reports
+  the file open (up to 30 s on the test report), at 40 to 120 % of one core.
+  `apply_external_changes` returned at "file open again", so `refresh`
+  pressed during or right after those evaluations. In the 31 good cycles the
+  press came during them (up to 5.9 s before their end), or once 1.1 s after.
+  In both hangs the press came 0.3 and 1.4 s after the last evaluation, and
+  the refresh never reached the query engine: none of the 6 schema
+  evaluations a refresh makes, nothing in the engine trace. Why it looked
+  right: the bridge answered with the file, no window was open, and dozens of
+  cycles worked. Not reproduced on the test report: 5 presses timed 0.8 to
+  3.4 s after the last evaluation all refreshed, plus 3 through the tools. Not proven what Desktop waits
+  for in the hang; its trace has no entries for its UI. Catches it:
+  `apply_external_changes` returns only once Desktop is ready (bridge has the
+  file, no progress window, Desktop with all its child processes at most 15 %
+  of one core for 3 s in a row; the CPU drop marks the end of the evaluations
+  to the second), and `refresh` waits for the same before it presses. If the
+  hang still comes, `refresh` and `apply_external_changes` see its signs
+  (progress window only, `HostNotReady`, idle CPU) and after 30 s say to call
+  `restart_desktop` instead of waiting out the timeout. A reload shows the
+  same window and `HostNotReady` for about 5 s, mostly at 60 % of one core and
+  more.
 
 - **`refresh` returned about 70 s after the model's refresh time.**
   Reported: the tool said success "in 126 s" about 70 s after the model's

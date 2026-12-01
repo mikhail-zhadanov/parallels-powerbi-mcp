@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <!-- A console program (prlctl exec gives stdio only to those, for proxy mode) whose
          manifest opts out of console allocation, so neither the Scheduled Task nor
          prlctl exec ever opens a window. -->

@@ -81,7 +81,7 @@ Desktop. Then the next one gets
 - After a `refresh` timeout or blocking dialog, other changing tools get
   `busy` until the Refresh dialog closes (at most 2 min).
 - After an `apply_external_changes` timeout or error, they get `busy` until
-  Desktop has the file open again (at most 3 min).
+  Desktop has the file open again and is ready (at most 3 min for each).
 
 ## screenshot
 
@@ -108,6 +108,16 @@ also adds new source columns, which a Power BI service refresh never does.
 - Returns FAILED with every per-table error as soon as the dialog shows errors.
   The dialog stays open; close it with `input` `dialogButton: "Close"`.
 - Refuses to start while a Desktop dialog is open.
+- Before the press it waits up to 60 s until Desktop is ready: the bridge
+  answers with the file, no progress window is up, and Desktop with all its
+  child processes has used at most 15 % of one CPU core for 3 s in a row. A
+  press while Desktop still worked on a reload hung it for good. If Desktop is
+  still busy after 60 s, it refuses and nothing is pressed.
+- When a press hangs Desktop, it returns at once instead of waiting for the
+  timeout: for 30 s there is no Refresh dialog, only Desktop's progress window
+  ("Working on it"), the bridge answers `HostNotReady`, and Desktop uses no
+  CPU. Desktop does not recover from this; the reply says to call
+  `restart_desktop`.
 - Right after Desktop loads a file it can ignore the press. When there is no
   Refresh dialog and no new refresh time 10 s after a press, it presses again,
   at most 3 presses. The reply says when a press was ignored. After 3 ignored
@@ -133,7 +143,17 @@ the model open in Desktop.
 
 Reloads the PBIP from disk after files were edited outside Desktop. It calls
 Desktop Bridge `file.reload/v1`, the same as Apply on the "files were changed
-externally" banner. Then it waits until Desktop has the file open again.
+externally" banner. Then it waits until Desktop has the file open again and is
+ready: no progress window, and Desktop with all its child processes idle (at
+most 15 % of one CPU core) for 3 s in a row. Desktop goes on evaluating every
+query for 2 to 30 s after it reports the file open, and a refresh pressed in
+that phase hung it.
+
+- The reply gives both times: `file open again ... after N s; ready after M s`.
+- If Desktop is not ready after 3 min, the reply says `NOT ready` and why. If
+  it shows the signs of the hang (progress window only, `HostNotReady`, no
+  CPU) for 30 s, the reply says `Desktop is STUCK` and to call
+  `restart_desktop`.
 
 - `reloadModelDefinition`: also re-apply the semantic model definition (TMDL).
   Default true.
@@ -226,13 +246,24 @@ Last resort, only when Desktop is stuck. For a normal close and reopen use
 - It closes the way `close_desktop` does, and kills Desktop only if it does
   not exit within 60 s (up to 3 min while Desktop is busy, as above). Then it
   opens the same PBIP again.
-- It refuses at once when Desktop answers normally, when a dialog is open
-  (close it with `input` `dialogButton`), when it restarted in the last 10
-  minutes, or when Desktop is not running and no `pbip` is given. With `pbip`
-  and no Desktop running, it opens that file.
+- It refuses at once when Desktop answers normally, when a dialog is open that
+  waits for an answer (a save prompt, an error, a failed refresh: close it with
+  `input` `dialogButton`), when it restarted in the last 10 minutes, or when
+  Desktop is not running and no `pbip` is given. With `pbip` and no Desktop
+  running, it opens that file.
 - Only when Desktop looks stuck does it watch for `waitSeconds` (default 120,
   minimum 60), checking every 3 s. It still refuses if Desktop recovers, a
   dialog opens, or Desktop or its engine keeps using CPU (a slow load, not a
   hang).
+- A running Refresh or Load dialog (one with Cancel) can hang for 40 min and
+  more, and Cancel then does nothing. `restart_desktop` restarts through such
+  a dialog when it is frozen: during the whole watch its text and buttons stay
+  the same, and Desktop with all its child processes (engine, Mashup
+  containers, WebView2) uses at most 15 % of one CPU core. It refuses as soon
+  as the dialog changes or closes, and at the end when the CPU was used. It
+  presses Cancel once, does not wait for the cancel, and ends Desktop by PID
+  if it has not exited after 60 s.
+- A refresh that waits for a slow source with no rows yet looks the same as a
+  frozen one. For slow sources pass a larger `waitSeconds`.
 - The model is empty afterwards: run `refresh`.
 - `pbip`: see above.

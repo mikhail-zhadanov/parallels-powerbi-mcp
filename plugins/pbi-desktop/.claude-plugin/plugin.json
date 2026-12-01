@@ -1,6 +1,6 @@
 {
   "name": "pbi-desktop",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Drive Power BI Desktop in a Parallels Windows guest from Claude Code: screenshots, refresh, DAX, PBIP reload.",
   "author": {
     "name": "Mikhail Zhadanov"
